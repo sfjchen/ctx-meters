@@ -1,0 +1,7 @@
+{
+  "name": "ctx-meters",
+  "version": "0.4.3",
+  "description": "A 2x2 grid of meters above the prompt in the desktop Code tab: context window used (label counts compactions: Context-0, Context-1, ...), 5-hour and weekly plan limits with reset countdowns. Nothing else. Trimmed from centminmod/desktop-statusline (MIT).",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
