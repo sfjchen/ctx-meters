@@ -1,5 +1,13 @@
 {
   "name": "jchen-mods",
-  "owner": { "name": "sfjchen" },
-  "plugins": [{ "name": "ctx-meters", "source": "./" }]
+  "owner": {
+    "name": "sfjchen"
+  },
+  "description": "Context and plan-limit meters for the Claude desktop Code tab",
+  "plugins": [
+    {
+      "name": "ctx-meters",
+      "source": "./"
+    }
+  ]
 }
