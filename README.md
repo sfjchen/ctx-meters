@@ -2,7 +2,7 @@
 
 1 line of meters above the prompt in the Claude desktop app's Code tab:
 
-- Context window used. The label counts compactions: Ctx-0, Ctx-1, ...
+- Context window used. The label counts compactions: Context-0, Context-1, ...
 - Plan limits (weekly, per model), with 1 reset countdown when they reset together
 
 Refreshes every 60 seconds. Nothing else.

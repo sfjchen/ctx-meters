@@ -1,4 +1,4 @@
-export type Limit = { kind: string; percent: number; resetsAt: string | null }
+export type Limit = { kind: string; percent: number | null; resetsAt: string | null }
 
 export type Snapshot = {
   at: number

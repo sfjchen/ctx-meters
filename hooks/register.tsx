@@ -1,6 +1,8 @@
 // Context and plan-limit meters above the desktop prompt, on 1 line when the band is wide enough.
 // Trimmed from centminmod/desktop-statusline v0.2.0 (MIT): same data, only the meters drawn.
-// The context label carries the session's compaction count (Ctx-0, Ctx-1, ...).
+// The context label carries the session's compaction count (Context-0, Context-1, ...).
+// The plan limits come from the desktop app's usage card and are shared between sessions through the mod's
+// store, so the Fable bar draws in every chat, also one whose own lookup failed.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -9,31 +11,36 @@ import type { Limit, Snapshot } from '../types'
 const snapshot = atom({ plugin: 'ctx-meters', key: 'snap' } as const, null)
 
 const REFRESH_MS = 60_000
-const LABELS: Record<string, string> = {
-  five_hour: '5h',
-  seven_day: 'Week',
-  '5-hour limit': '5h',
-  'Weekly · all models': 'Week',
-  'Weekly · Fable': 'Fable',
+// App limits that any session stored in the last SHARED_MS are used as they are, so the open sessions make 1
+// lookup a minute between them. When the lookup fails, stored limits up to STALE_MS old still draw.
+const SHARED_MS = 55_000
+const STALE_MS = 6 * 3_600_000
+const FABLE = 'Weekly · Fable'
+// Each limit's label and the short form it takes when the line is too narrow.
+const LABELS: Record<string, [string, string]> = {
+  five_hour: ['5-hour', '5h'],
+  seven_day: ['Weekly', 'Wk'],
+  '5-hour limit': ['5-hour', '5h'],
+  'Weekly · all models': ['Weekly', 'Wk'],
+  [FABLE]: ['Fable', 'Fable'],
 }
-const PERCENT_CELLS = 4
 const GAP = 1
 const COLUMN_GAP = 2
-// Desktop metrics in CSS px, measured off a retina capture of the band: a cell (and a
-// bodyColumns column) is about 9px, a character of the band's text about 7px.
-const CELL_PX = 9
-const CHAR_PX = 8
-const SPARE = 0.95
-// Bars stay short so all meters share 1 line. Under MIN_BAR_PX the details go first, then the line splits.
+// Desktop metrics in CSS px, measured off a retina capture of the band: a cell (a gap or minWidth unit, and at
+// the least a bodyColumns column) is 7.2px.
+const CELL_PX = 7.2
+// Bars stay short so all meters share 1 line. Under MIN_BAR_PX the week's label shortens, then the details go,
+// then the line splits.
 const MIN_BAR_PX = 24
 const MAX_BAR_PX = 80
 
-const label = (kind: string) => LABELS[kind] ?? kind.replace(/_/g, ' ')
 const tone = (percent: number) => (percent >= 95 ? 'error' : percent >= 80 ? 'warning' : undefined)
 const tokens = (n: number) =>
   n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : `${n}`
-// Cells a text needs at the band's character width.
-const cells = (text: string) => Math.ceil((text.length * CHAR_PX) / CELL_PX)
+// Px a text takes in the band's font, by glyph class (wide, narrow, capital, digit, else 6.8). Each class is
+// rounded up, so the sum runs 4-17% over what the capture measures and a line that fits here fits on screen.
+const GLYPHS: [RegExp, number][] = [[/[WMmw%↻]/, 11], [/[iljtfr\-/.: \u00a0]/, 4.5], [/[A-Z]/, 8.5], [/\d/, 7.3]]
+const px = (text: string) => [...text].reduce((sum, ch) => sum + (GLYPHS.find(([re]) => re.test(ch))?.[1] ?? 6.8), 0)
 
 const bar = (percent: number, width: number) => {
   const fill = percent >= 95 ? '#e5484d' : percent >= 80 ? '#e0a030' : '#2f7de1'
@@ -54,23 +61,30 @@ const until = (iso: string, now: number) => {
 
 const isOnDesktop = async ($: EngineInterface) => (await $.session.surfaces()).includes('desktop')
 
-// The desktop app's usage card has the per-model window ("Weekly · Fable") the engine's
-// rate-limit headers do not. Fall back to the engine's five_hour / seven_day pair.
-const appLimits = async ($: EngineInterface): Promise<Limit[] | null> => {
+// The desktop app's usage card has the per-model window ("Weekly · Fable") the engine's rate-limit headers do
+// not. The limits are the account's, so a session stores what it looked up and the others reuse it: within
+// SHARED_MS instead of a lookup of their own, and up to STALE_MS when their lookup fails. Returns null when
+// there is neither, and the caller falls back to the engine's five_hour / seven_day pair.
+const appLimits = async ($: EngineInterface, now: number): Promise<Limit[] | null> => {
+  const kept = (await $.store.get('limits').catch(() => undefined)) as { at: number; limits: Limit[] } | undefined
+  if (kept && now - kept.at < SHARED_MS) return kept.limits
   try {
     const res = await $.mcp.call('ccd_session_mgmt', 'get_usage', {})
-    if (res.isError) return null
     const text = res.content.find(b => b.type === 'text') as { text: string } | undefined
-    const plan = text ? JSON.parse(text.text).plan : null
-    if (!plan || plan.status !== 'ok' || !Array.isArray(plan.windows)) return null
-    return plan.windows.map((w: { label: string; percentUsed: number; resetsAt?: string }) => ({
-      kind: w.label,
-      percent: Math.round(w.percentUsed),
-      resetsAt: w.resetsAt ?? null,
-    }))
-  } catch {
-    return null
-  }
+    const plan = !res.isError && text ? JSON.parse(text.text).plan : null
+    if (plan && plan.status === 'ok' && Array.isArray(plan.windows)) {
+      const limits: Limit[] = plan.windows.map((w: { label: string; percentUsed: number; resetsAt?: string }) => ({
+        kind: w.label,
+        percent: Math.round(w.percentUsed),
+        resetsAt: w.resetsAt ?? null,
+      }))
+      await $.store.set('limits', { at: now, limits }).catch(() => {})
+
+      return limits
+    }
+  } catch {}
+
+  return kept && now - kept.at < STALE_MS ? kept.limits : null
 }
 
 // Counts compact_boundary rows in the session's whole transcript file. The file outgrows
@@ -91,14 +105,16 @@ const compactions = async ($: EngineInterface) => {
 const refresh = async ($: EngineInterface) => {
   if (!(await isOnDesktop($))) return
 
-  const [usage, now, fromApp, compacts] = await Promise.all([
+  const now = await $.clock.now()
+  const [usage, fromApp, compacts] = await Promise.all([
     $.session.usage({ breakdown: 'summary' }),
-    $.clock.now(),
-    appLimits($),
+    appLimits($, now),
     compactions($),
   ])
   const limits: Limit[] =
     fromApp ?? usage.rateLimits.map(r => ({ kind: r.kind, percent: r.percentUsed, resetsAt: r.resetsAt ?? null }))
+  // The Fable bar always draws, empty when no session has its figure yet.
+  if (!limits.some(l => l.kind === FABLE)) limits.push({ kind: FABLE, percent: null, resetsAt: null })
   // Measure against the auto-compact window when a smaller one is set, as /context does.
   const { tokens: contextTokens, window: modelWindow, breakdown } = usage.context
   const contextWindow = breakdown?.isAutoCompactEnabled ? Math.min(modelWindow, breakdown.rawMaxTokens) : modelWindow
@@ -154,57 +170,82 @@ export const register: Register = on => {
 
     const { Box, Svg, Text } = $.ui.resolve(e)
 
-    type Meter = { name: string; percent: number | null; detail: string }
+    type Meter = { name: string; short: string; percent: number | null; detail: string }
     const used = snap.contextTokens === null ? '' : `${tokens(snap.contextTokens)}/${tokens(snap.contextWindow)}`
     // Non-breaking spaces keep each text on one row whatever its box measures.
-    const keep = (text: string) => text.replace(/ /g, ' ')
+    const keep = (text: string) => text.replace(/ /g, '\u00a0')
     const resets = (l: Limit) => (l.resetsAt ? until(l.resetsAt, snap.at) : '')
     // Limits that reset together show the countdown once, on the last of them.
     const isLast = (l: Limit, i: number) => !snap.limits.slice(i + 1).some(o => resets(o) === resets(l))
+    const context = `Context-${snap.compacts ?? 0}`
     const meters: Meter[] = [
-      { name: `Ctx-${snap.compacts ?? 0}`, percent: snap.contextPercent, detail: used.replace(/k\//, '/') },
+      { name: context, short: context, percent: snap.contextPercent, detail: used.replace(/k\//, '/') },
       ...snap.limits.map((l, i) => ({
-        name: label(l.kind),
+        name: LABELS[l.kind]?.[0] ?? l.kind.replace(/_/g, ' '),
+        short: LABELS[l.kind]?.[1] ?? l.kind.replace(/_/g, ' '),
         percent: l.percent,
         detail: resets(l) && isLast(l, i) ? keep(`↻ ${resets(l)}`) : '',
       })),
     ]
+    const percent = (m: Meter) => (m.percent === null ? '–' : `${m.percent}%`)
 
-    // A grid of `cols` columns: per column one label width and one detail width, so every
-    // row's parts line up, and one bar width shared by all meters.
-    const availPx = e.props.bodyColumns * CELL_PX * SPARE
-    const layout = (cols: number, hasDetail: boolean) => {
+    // A grid of `cols` columns with one bar width shared by all meters. On 1 row every part takes its own
+    // text's width. On more rows a column's parts take its widest text in whole cells, so the rows line up.
+    const availPx = e.props.bodyColumns * CELL_PX
+    const layout = (cols: number, isShort: boolean, hasDetail: boolean) => {
+      const isGrid = meters.length > cols
+      const name = (m: Meter) => (isShort ? m.short : m.name)
       const detail = (m: Meter) => (hasDetail ? m.detail : '')
-      const widest = (c: number, text: (m: Meter) => string) =>
-        Math.max(0, ...meters.filter((_, i) => i % cols === c).map(m => cells(text(m))))
-      const colsAt = [...Array(cols).keys()].map(c => ({ label: widest(c, m => m.name), detail: widest(c, detail) }))
+      const widest = (c: number, text: (m: Meter) => string) => {
+        const w = Math.max(0, ...meters.filter((_, i) => i % cols === c).map(m => px(text(m))))
+
+        return isGrid ? Math.ceil(w / CELL_PX) * CELL_PX : w
+      }
+      const colsAt = [...Array(cols).keys()].map(c => ({
+        label: widest(c, name),
+        percent: widest(c, percent),
+        detail: widest(c, detail),
+      }))
       const fixedPx =
-        colsAt.reduce((sum, c) => sum + (c.label + PERCENT_CELLS + c.detail + 3 * GAP) * CELL_PX, 0) +
+        colsAt.reduce((sum, c) => sum + c.label + c.percent + c.detail + (c.detail > 0 ? 3 : 2) * GAP * CELL_PX, 0) +
           (cols - 1) * COLUMN_GAP * CELL_PX
       const barPx = Math.min(MAX_BAR_PX, Math.floor((availPx - fixedPx) / cols))
-      return { cols, colsAt, detail, barPx, isOk: barPx >= MIN_BAR_PX }
+      // A grid part's minimum width in cells. A part on 1 row has none.
+      const min = (w: number) => (isGrid ? Math.round(w / CELL_PX) : 0)
+
+      return { cols, colsAt, name, detail, min, barPx, isOk: barPx >= MIN_BAR_PX }
     }
-    // All meters on 1 line when they fit, with their details and then without, else 2 columns, else 1.
-    const tries = [layout(meters.length, true), layout(meters.length, false), layout(2, true), layout(1, true)]
-    const grid = tries.find(t => t.isOk) ?? tries[3]!
+    // All meters on 1 line when they fit: as they are, then with the short labels, then without the details.
+    // Else 2 columns, else 1.
+    const n = meters.length
+    const tries = [
+      layout(n, false, true),
+      layout(n, true, true),
+      layout(n, true, false),
+      layout(2, false, true),
+      layout(1, false, true),
+    ]
+    const grid = tries.find(t => t.isOk) ?? tries[4]!
     const barPx = Math.max(MIN_BAR_PX, grid.barPx)
 
     const meter = (m: Meter, i: number) => {
       const col = grid.colsAt[i % grid.cols]!
       return (
         <Box flexDirection="row" alignItems="center" columnGap={GAP} flexShrink={0}>
-          <Box minWidth={col.label} flexShrink={0}>
-            <Text>{m.name}</Text>
+          <Box minWidth={grid.min(col.label)} flexShrink={0}>
+            <Text>{grid.name(m)}</Text>
           </Box>
           <Svg source={bar(m.percent ?? 0, barPx)} alt={`${m.name} ${m.percent ?? 0}% used`} width={barPx} height={8} />
-          <Box minWidth={PERCENT_CELLS} flexShrink={0}>
+          <Box minWidth={grid.min(col.percent)} flexShrink={0}>
             <Text color={m.percent === null ? undefined : tone(m.percent)} dimColor={m.percent === null}>
-              {m.percent === null ? '–' : `${m.percent}%`}
+              {percent(m)}
             </Text>
           </Box>
-          <Box minWidth={col.detail} flexShrink={0}>
-            <Text dimColor>{grid.detail(m)}</Text>
-          </Box>
+          {col.detail > 0 && (
+            <Box minWidth={grid.min(col.detail)} flexShrink={0}>
+              <Text dimColor>{grid.detail(m)}</Text>
+            </Box>
+          )}
         </Box>
       )
     }
@@ -214,7 +255,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {rows.map((row, r) => (
-          <Box flexDirection="row" columnGap={COLUMN_GAP}>
+          <Box flexDirection="row" flexWrap="wrap" columnGap={COLUMN_GAP}>
             {row.map((m, i) => meter(m, r * grid.cols + i))}
           </Box>
         ))}
