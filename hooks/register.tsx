@@ -1,6 +1,6 @@
-// Context, 5-hour and weekly meters above the desktop prompt, laid out as a 2x2 grid.
+// Context and plan-limit meters above the desktop prompt, on 1 line when the band is wide enough.
 // Trimmed from centminmod/desktop-statusline v0.2.0 (MIT): same data, only the meters drawn.
-// The Context label carries the session's compaction count (Context-0, Context-1, ...).
+// The context label carries the session's compaction count (Ctx-0, Ctx-1, ...).
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -10,24 +10,23 @@ const snapshot = atom({ plugin: 'ctx-meters', key: 'snap' } as const, null)
 
 const REFRESH_MS = 60_000
 const LABELS: Record<string, string> = {
-  five_hour: '5-hour',
-  seven_day: 'Weekly',
-  '5-hour limit': '5-hour',
-  'Weekly · all models': 'Weekly',
+  five_hour: '5h',
+  seven_day: 'Week',
+  '5-hour limit': '5h',
+  'Weekly · all models': 'Week',
   'Weekly · Fable': 'Fable',
 }
 const PERCENT_CELLS = 4
 const GAP = 1
-const COLUMN_GAP = 3
+const COLUMN_GAP = 2
 // Desktop metrics in CSS px, measured off a retina capture of the band: a cell (and a
 // bodyColumns column) is about 9px, a character of the band's text about 7px.
 const CELL_PX = 9
 const CHAR_PX = 8
 const SPARE = 0.95
-// Full-length details ("resets in 38m") only while bars keep LONG_BAR_PX, else the short ones.
-const LONG_BAR_PX = 120
-const MIN_BAR_PX = 40
-const MAX_BAR_PX = 240
+// Bars stay short so all meters share 1 line. Under MIN_BAR_PX the details go first, then the line splits.
+const MIN_BAR_PX = 24
+const MAX_BAR_PX = 80
 
 const label = (kind: string) => LABELS[kind] ?? kind.replace(/_/g, ' ')
 const tone = (percent: number) => (percent >= 95 ? 'error' : percent >= 80 ? 'warning' : undefined)
@@ -155,32 +154,27 @@ export const register: Register = on => {
 
     const { Box, Svg, Text } = $.ui.resolve(e)
 
-    type Meter = { name: string; percent: number | null; long: string; short: string }
-    const used = (sep: string) =>
-      snap.contextTokens === null ? '' : `${tokens(snap.contextTokens)}${sep}${tokens(snap.contextWindow)}`
+    type Meter = { name: string; percent: number | null; detail: string }
+    const used = snap.contextTokens === null ? '' : `${tokens(snap.contextTokens)}/${tokens(snap.contextWindow)}`
     // Non-breaking spaces keep each text on one row whatever its box measures.
-    const keep = (text: string) => text.replace(/ /g, '\u00a0')
+    const keep = (text: string) => text.replace(/ /g, ' ')
     const resets = (l: Limit) => (l.resetsAt ? until(l.resetsAt, snap.at) : '')
+    // Limits that reset together show the countdown once, on the last of them.
+    const isLast = (l: Limit, i: number) => !snap.limits.slice(i + 1).some(o => resets(o) === resets(l))
     const meters: Meter[] = [
-      {
-        name: `Context-${snap.compacts ?? 0}`,
-        percent: snap.contextPercent,
-        long: keep(used(' / ')),
-        short: used('/').replace(/k\//, '/'),
-      },
-      ...snap.limits.map(l => ({
+      { name: `Ctx-${snap.compacts ?? 0}`, percent: snap.contextPercent, detail: used.replace(/k\//, '/') },
+      ...snap.limits.map((l, i) => ({
         name: label(l.kind),
         percent: l.percent,
-        long: keep(resets(l) && `resets in ${resets(l)}`),
-        short: keep(resets(l) && `↻ ${resets(l)}`),
+        detail: resets(l) && isLast(l, i) ? keep(`↻ ${resets(l)}`) : '',
       })),
     ]
 
     // A grid of `cols` columns: per column one label width and one detail width, so every
     // row's parts line up, and one bar width shared by all meters.
     const availPx = e.props.bodyColumns * CELL_PX * SPARE
-    const layout = (cols: number, isLong: boolean) => {
-      const detail = (m: Meter) => (isLong ? m.long : m.short)
+    const layout = (cols: number, hasDetail: boolean) => {
+      const detail = (m: Meter) => (hasDetail ? m.detail : '')
       const widest = (c: number, text: (m: Meter) => string) =>
         Math.max(0, ...meters.filter((_, i) => i % cols === c).map(m => cells(text(m))))
       const colsAt = [...Array(cols).keys()].map(c => ({ label: widest(c, m => m.name), detail: widest(c, detail) }))
@@ -188,9 +182,10 @@ export const register: Register = on => {
         colsAt.reduce((sum, c) => sum + (c.label + PERCENT_CELLS + c.detail + 3 * GAP) * CELL_PX, 0) +
           (cols - 1) * COLUMN_GAP * CELL_PX
       const barPx = Math.min(MAX_BAR_PX, Math.floor((availPx - fixedPx) / cols))
-      return { cols, colsAt, detail, barPx, isOk: barPx >= (isLong ? LONG_BAR_PX : MIN_BAR_PX) }
+      return { cols, colsAt, detail, barPx, isOk: barPx >= MIN_BAR_PX }
     }
-    const tries = [layout(2, true), layout(2, false), layout(1, true), layout(1, false)]
+    // All meters on 1 line when they fit, with their details and then without, else 2 columns, else 1.
+    const tries = [layout(meters.length, true), layout(meters.length, false), layout(2, true), layout(1, true)]
     const grid = tries.find(t => t.isOk) ?? tries[3]!
     const barPx = Math.max(MIN_BAR_PX, grid.barPx)
 
