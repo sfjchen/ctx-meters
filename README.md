@@ -4,6 +4,7 @@
 
 - Context window used. The label counts compactions: Context-0, Context-1, ...
 - Plan limits (weekly, per model), with 1 reset countdown when they reset together
+- The limits come from the desktop app's usage card. Open chats share 1 lookup a minute through the mod's store, so the Fable bar draws in every chat (empty until the first lookup lands)
 
 Refreshes every 60 seconds. Nothing else.
 

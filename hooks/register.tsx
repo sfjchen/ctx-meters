@@ -68,6 +68,8 @@ const isOnDesktop = async ($: EngineInterface) => (await $.session.surfaces()).i
 const appLimits = async ($: EngineInterface, now: number): Promise<Limit[] | null> => {
   const kept = (await $.store.get('limits').catch(() => undefined)) as { at: number; limits: Limit[] } | undefined
   if (kept && now - kept.at < SHARED_MS) return kept.limits
+
+  let why: string
   try {
     const res = await $.mcp.call('ccd_session_mgmt', 'get_usage', {})
     const text = res.content.find(b => b.type === 'text') as { text: string } | undefined
@@ -82,7 +84,12 @@ const appLimits = async ($: EngineInterface, now: number): Promise<Limit[] | nul
 
       return limits
     }
-  } catch {}
+    why = res.isError ? `error: ${text?.text ?? ''}` : `plan status: ${plan?.status ?? 'none'}`
+  } catch (err) {
+    why = String(err)
+  }
+  // Keeps the last failed lookup's reason in the store file, to tell why a chat drew no fresh limits.
+  await $.store.set('failed', { at: now, why: why.slice(0, 300) }).catch(() => {})
 
   return kept && now - kept.at < STALE_MS ? kept.limits : null
 }
