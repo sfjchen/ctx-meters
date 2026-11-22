@@ -26,13 +26,14 @@ const LABELS: Record<string, [string, string]> = {
 }
 const GAP = 1
 const COLUMN_GAP = 2
-// Desktop metrics in CSS px, measured off a retina capture of the band: a cell (a gap or minWidth unit, and at
-// the least a bodyColumns column) is 7.2px.
+// Desktop metrics in CSS px, measured off retina captures of the band: a cell (a gap or minWidth unit) is 7.2px,
+// a bodyColumns column 7.8px, taken a little under so the line never outgrows the band.
 const CELL_PX = 7.2
+const COLUMN_PX = 7.6
 // Bars stay short so all meters share 1 line. Under MIN_BAR_PX the week's label shortens, then the details go,
 // then the line splits.
 const MIN_BAR_PX = 24
-const MAX_BAR_PX = 80
+const MAX_BAR_PX = 110
 
 const tone = (percent: number) => (percent >= 95 ? 'error' : percent >= 80 ? 'warning' : undefined)
 const tokens = (n: number) =>
@@ -41,6 +42,13 @@ const tokens = (n: number) =>
 // rounded up, so the sum runs 4-17% over what the capture measures and a line that fits here fits on screen.
 const GLYPHS: [RegExp, number][] = [[/[WMmw%↻]/, 11], [/[iljtfr\-/.: \u00a0]/, 4.5], [/[A-Z]/, 8.5], [/\d/, 7.3]]
 const px = (text: string) => [...text].reduce((sum, ch) => sum + (GLYPHS.find(([re]) => re.test(ch))?.[1] ?? 6.8), 0)
+// Cells a text is given: its width with hours, minutes and percents taken as 2 digits and used tokens as 3, so
+// the line does not move when a number grows by a digit.
+const room = (text: string) =>
+  Math.ceil(
+    px(text.replace(/\d+(?=[hm%])/g, n => n.padStart(2, '0')).replace(/^\d+(?=\/)/, n => n.padStart(3, '0'))) /
+      CELL_PX,
+  )
 
 const bar = (percent: number, width: number) => {
   const fill = percent >= 95 ? '#e5484d' : percent >= 80 ? '#e0a030' : '#2f7de1'
@@ -196,31 +204,25 @@ export const register: Register = on => {
     ]
     const percent = (m: Meter) => (m.percent === null ? '–' : `${m.percent}%`)
 
-    // A grid of `cols` columns with one bar width shared by all meters. On 1 row every part takes its own
-    // text's width. On more rows a column's parts take its widest text in whole cells, so the rows line up.
-    const availPx = e.props.bodyColumns * CELL_PX
+    // A grid of `cols` columns with one bar width shared by all meters. A column's parts take the room of its
+    // widest text, in whole cells, so the rows line up and a growing number moves nothing.
+    const availPx = e.props.bodyColumns * COLUMN_PX
     const layout = (cols: number, isShort: boolean, hasDetail: boolean) => {
-      const isGrid = meters.length > cols
       const name = (m: Meter) => (isShort ? m.short : m.name)
       const detail = (m: Meter) => (hasDetail ? m.detail : '')
-      const widest = (c: number, text: (m: Meter) => string) => {
-        const w = Math.max(0, ...meters.filter((_, i) => i % cols === c).map(m => px(text(m))))
-
-        return isGrid ? Math.ceil(w / CELL_PX) * CELL_PX : w
-      }
+      const widest = (c: number, text: (m: Meter) => string) =>
+        Math.max(0, ...meters.filter((_, i) => i % cols === c).map(m => room(text(m))))
       const colsAt = [...Array(cols).keys()].map(c => ({
         label: widest(c, name),
         percent: widest(c, percent),
         detail: widest(c, detail),
       }))
-      const fixedPx =
-        colsAt.reduce((sum, c) => sum + c.label + c.percent + c.detail + (c.detail > 0 ? 3 : 2) * GAP * CELL_PX, 0) +
-          (cols - 1) * COLUMN_GAP * CELL_PX
-      const barPx = Math.min(MAX_BAR_PX, Math.floor((availPx - fixedPx) / cols))
-      // A grid part's minimum width in cells. A part on 1 row has none.
-      const min = (w: number) => (isGrid ? Math.round(w / CELL_PX) : 0)
+      const fixed =
+        colsAt.reduce((sum, c) => sum + c.label + c.percent + c.detail + (c.detail > 0 ? 3 : 2) * GAP, 0) +
+          (cols - 1) * COLUMN_GAP
+      const barPx = Math.min(MAX_BAR_PX, Math.floor((availPx - fixed * CELL_PX) / cols))
 
-      return { cols, colsAt, name, detail, min, barPx, isOk: barPx >= MIN_BAR_PX }
+      return { cols, colsAt, name, detail, barPx, isOk: barPx >= MIN_BAR_PX }
     }
     // All meters on 1 line when they fit: as they are, then with the short labels, then without the details.
     // Else 2 columns, else 1.
@@ -239,17 +241,17 @@ export const register: Register = on => {
       const col = grid.colsAt[i % grid.cols]!
       return (
         <Box flexDirection="row" alignItems="center" columnGap={GAP} flexShrink={0}>
-          <Box minWidth={grid.min(col.label)} flexShrink={0}>
+          <Box minWidth={col.label} flexShrink={0}>
             <Text>{grid.name(m)}</Text>
           </Box>
           <Svg source={bar(m.percent ?? 0, barPx)} alt={`${m.name} ${m.percent ?? 0}% used`} width={barPx} height={8} />
-          <Box minWidth={grid.min(col.percent)} flexShrink={0}>
+          <Box minWidth={col.percent} flexShrink={0}>
             <Text color={m.percent === null ? undefined : tone(m.percent)} dimColor={m.percent === null}>
               {percent(m)}
             </Text>
           </Box>
           {col.detail > 0 && (
-            <Box minWidth={grid.min(col.detail)} flexShrink={0}>
+            <Box minWidth={col.detail} flexShrink={0}>
               <Text dimColor>{grid.detail(m)}</Text>
             </Box>
           )}
@@ -258,11 +260,14 @@ export const register: Register = on => {
     }
     const rows = [...Array(Math.ceil(meters.length / grid.cols)).keys()].map(r =>
       meters.slice(r * grid.cols, (r + 1) * grid.cols))
+    // 1 line spreads its meters edge to edge with equal gaps. A meter the estimate got wrong wraps to the next
+    // line instead of being cut off.
+    const spread = rows.length === 1 ? 'space-between' : 'flex-start'
 
     return (
       <Box flexDirection="column">
         {rows.map((row, r) => (
-          <Box flexDirection="row" flexWrap="wrap" columnGap={COLUMN_GAP}>
+          <Box flexDirection="row" flexWrap="wrap" justifyContent={spread} columnGap={COLUMN_GAP}>
             {row.map((m, i) => meter(m, r * grid.cols + i))}
           </Box>
         ))}
