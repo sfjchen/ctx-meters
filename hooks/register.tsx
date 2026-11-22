@@ -237,6 +237,8 @@ export const register: Register = on => {
     const grid = tries.find(t => t.isOk) ?? tries[4]!
     const barPx = Math.max(MIN_BAR_PX, grid.barPx)
 
+    // On 1 line the last meter's detail ends at the band's right edge, whatever room its slot keeps.
+    const last = grid.cols === n ? n - 1 : -1
     const meter = (m: Meter, i: number) => {
       const col = grid.colsAt[i % grid.cols]!
       return (
@@ -251,7 +253,12 @@ export const register: Register = on => {
             </Text>
           </Box>
           {col.detail > 0 && (
-            <Box minWidth={col.detail} flexShrink={0}>
+            <Box
+              minWidth={col.detail}
+              flexShrink={0}
+              flexDirection="row"
+              justifyContent={i === last ? 'flex-end' : 'flex-start'}
+            >
               <Text dimColor>{grid.detail(m)}</Text>
             </Box>
           )}
