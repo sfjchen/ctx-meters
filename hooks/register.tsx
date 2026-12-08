@@ -1,4 +1,5 @@
-// Context and plan-limit meters above the desktop prompt, on 1 line when the band is wide enough.
+// Context and plan-limit meters above the desktop prompt, always on 1 line: narrower bands get shorter labels,
+// then no details, then thinner bars, then no bars.
 // Trimmed from centminmod/desktop-statusline v0.2.0 (MIT): same data, only the meters drawn.
 // The context label carries the session's compaction count (Context-0, Context-1, ...).
 // The plan limits come from the desktop app's usage card and are shared between sessions through the mod's
@@ -30,9 +31,10 @@ const COLUMN_GAP = 2
 // a bodyColumns column 7.8px, taken a little under so the line never outgrows the band.
 const CELL_PX = 7.2
 const COLUMN_PX = 7.6
-// Bars stay short so all meters share 1 line. Under MIN_BAR_PX the week's label shortens, then the details go,
-// then the line splits.
+// Bars stay short so all meters share 1 line. Under MIN_BAR_PX the labels shorten, then the details go, then the
+// bars thin down to TINY_BAR_PX, then they go.
 const MIN_BAR_PX = 24
+const TINY_BAR_PX = 8
 const MAX_BAR_PX = 110
 
 const tone = (percent: number) => (percent >= 95 ? 'error' : percent >= 80 ? 'warning' : undefined)
@@ -194,7 +196,12 @@ export const register: Register = on => {
     const isLast = (l: Limit, i: number) => !snap.limits.slice(i + 1).some(o => resets(o) === resets(l))
     const context = `Context-${snap.compacts ?? 0}`
     const meters: Meter[] = [
-      { name: context, short: context, percent: snap.contextPercent, detail: used.replace(/k\//, '/') },
+      {
+        name: context,
+        short: `Ctx-${snap.compacts ?? 0}`,
+        percent: snap.contextPercent,
+        detail: used.replace(/k\//, '/'),
+      },
       ...snap.limits.map((l, i) => ({
         name: LABELS[l.kind]?.[0] ?? l.kind.replace(/_/g, ' '),
         short: LABELS[l.kind]?.[1] ?? l.kind.replace(/_/g, ' '),
@@ -204,80 +211,76 @@ export const register: Register = on => {
     ]
     const percent = (m: Meter) => (m.percent === null ? '–' : `${m.percent}%`)
 
-    // A grid of `cols` columns with one bar width shared by all meters. A column's parts take the room of its
-    // widest text, in whole cells, so the rows line up and a growing number moves nothing.
+    // 1 line with one bar width shared by all meters. Each part takes the room of its text in whole cells, numbers
+    // padded, so a growing number moves nothing.
     const availPx = e.props.bodyColumns * COLUMN_PX
-    const layout = (cols: number, isShort: boolean, hasDetail: boolean) => {
+    const layout = (isShort: boolean, hasDetail: boolean) => {
       const name = (m: Meter) => (isShort ? m.short : m.name)
       const detail = (m: Meter) => (hasDetail ? m.detail : '')
-      const widest = (c: number, text: (m: Meter) => string) =>
-        Math.max(0, ...meters.filter((_, i) => i % cols === c).map(m => room(text(m))))
-      const colsAt = [...Array(cols).keys()].map(c => ({
-        label: widest(c, name),
-        percent: widest(c, percent),
-        detail: widest(c, detail),
-      }))
       const fixed =
-        colsAt.reduce((sum, c) => sum + c.label + c.percent + c.detail + (c.detail > 0 ? 3 : 2) * GAP, 0) +
-          (cols - 1) * COLUMN_GAP
-      const barPx = Math.min(MAX_BAR_PX, Math.floor((availPx - fixed * CELL_PX) / cols))
+        meters.reduce((sum, m) => {
+          const d = room(detail(m))
+          return sum + room(name(m)) + room(percent(m)) + d + (d > 0 ? 3 : 2) * GAP
+        }, 0) +
+          (meters.length - 1) * COLUMN_GAP
+      const barPx = Math.min(MAX_BAR_PX, Math.floor((availPx - fixed * CELL_PX) / meters.length))
 
-      return { cols, colsAt, name, detail, barPx, isOk: barPx >= MIN_BAR_PX }
+      return { name, detail, barPx }
     }
-    // All meters on 1 line when they fit: as they are, then with the short labels, then without the details.
-    // Else 2 columns, else 1.
-    const n = meters.length
-    const tries = [
-      layout(n, false, true),
-      layout(n, true, true),
-      layout(n, true, false),
-      layout(2, false, true),
-      layout(1, false, true),
-    ]
-    const grid = tries.find(t => t.isOk) ?? tries[4]!
-    const barPx = Math.max(MIN_BAR_PX, grid.barPx)
+    // As they are, then with the short labels, then without the details. Past that the bars thin, then go.
+    const tries = [layout(false, true), layout(true, true), layout(true, false)]
+    const line = tries.find(t => t.barPx >= MIN_BAR_PX) ?? tries[2]!
+    const barPx = line.barPx >= TINY_BAR_PX ? line.barPx : 0
 
-    // On 1 line the last meter's detail ends at the band's right edge, whatever room its slot keeps.
-    const last = grid.cols === n ? n - 1 : -1
+    // The last meter's detail ends at the band's right edge, whatever room its slot keeps.
+    const last = meters.length - 1
     const meter = (m: Meter, i: number) => {
-      const col = grid.colsAt[i % grid.cols]!
+      const d = line.detail(m)
       return (
         <Box flexDirection="row" alignItems="center" columnGap={GAP} flexShrink={0}>
-          <Box minWidth={col.label} flexShrink={0}>
-            <Text>{grid.name(m)}</Text>
+          <Box minWidth={room(line.name(m))} flexShrink={0}>
+            <Text wrap="clip">{line.name(m)}</Text>
           </Box>
-          <Svg source={bar(m.percent ?? 0, barPx)} alt={`${m.name} ${m.percent ?? 0}% used`} width={barPx} height={8} />
-          <Box minWidth={col.percent} flexShrink={0}>
-            <Text color={m.percent === null ? undefined : tone(m.percent)} dimColor={m.percent === null}>
+          {barPx > 0 && (
+            <Svg
+              source={bar(m.percent ?? 0, barPx)}
+              alt={`${m.name} ${m.percent ?? 0}% used`}
+              width={barPx}
+              height={8}
+            />
+          )}
+          <Box minWidth={room(percent(m))} flexShrink={0}>
+            <Text wrap="clip" color={m.percent === null ? undefined : tone(m.percent)} dimColor={m.percent === null}>
               {percent(m)}
             </Text>
           </Box>
-          {col.detail > 0 && (
+          {d !== '' && (
             <Box
-              minWidth={col.detail}
+              minWidth={room(d)}
               flexShrink={0}
               flexDirection="row"
               justifyContent={i === last ? 'flex-end' : 'flex-start'}
             >
-              <Text dimColor>{grid.detail(m)}</Text>
+              <Text wrap="clip" dimColor>
+                {d}
+              </Text>
             </Box>
           )}
         </Box>
       )
     }
-    const rows = [...Array(Math.ceil(meters.length / grid.cols)).keys()].map(r =>
-      meters.slice(r * grid.cols, (r + 1) * grid.cols))
-    // 1 line spreads its meters edge to edge with equal gaps. A meter the estimate got wrong wraps to the next
-    // line instead of being cut off.
-    const spread = rows.length === 1 ? 'space-between' : 'flex-start'
 
+    // Meters spread edge to edge with equal gaps. The line never wraps: a meter the estimate got wrong is cut at
+    // the band's right edge.
     return (
-      <Box flexDirection="column">
-        {rows.map((row, r) => (
-          <Box flexDirection="row" flexWrap="wrap" justifyContent={spread} columnGap={COLUMN_GAP}>
-            {row.map((m, i) => meter(m, r * grid.cols + i))}
-          </Box>
-        ))}
+      <Box
+        flexDirection="row"
+        flexWrap="nowrap"
+        overflow="hidden"
+        justifyContent="space-between"
+        columnGap={COLUMN_GAP}
+      >
+        {meters.map(meter)}
       </Box>
     )
   })
